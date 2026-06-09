@@ -1,0 +1,23 @@
+# Build artifacts / compiled output
+build/
+*.o
+*.so
+*.dylib
+*.dll
+*.a
+
+# Large data files
+*.fits
+*.gif
+*.mat
+*.npy
+*.npz
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Editor swap / backup files
+.*.swp
+*~
+.DS_Store

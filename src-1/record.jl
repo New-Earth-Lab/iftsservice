@@ -11,7 +11,7 @@ input_conf = AeronConfig(
 
 
 baudrate=115200
-portname = "/dev/ttyACM3"
+portname = "/dev/ttyACM2"
 
 
 function run(portname, baudrate)
@@ -26,8 +26,8 @@ function run(portname, baudrate)
         end
         N_scan_captures = 25000
         
-        io_img = open("/mnt/datadrive/DATA/IFTS/mmap-img-5.bin", "w+");
-        io_opd = open("/mnt/datadrive/DATA/IFTS/mmap-opd-5.bin", "w+");
+        io_img = open("/mnt/datadrive/DATA/2023-10-04/mmap-img-7.bin", "w+");
+        io_opd = open("/mnt/datadrive/DATA/2023-10-04/mmap-opd-7.bin", "w+");
         
         @info "Allocating mmap file"
         A_img_vec = mmap(io_img, Vector{ElType}, size_img[1]*size_img[2]*N_scan_captures);
@@ -43,7 +43,7 @@ function run(portname, baudrate)
         function inner(A_img, A_opd)
             Aeron.subscribe(input_conf) do aeronsub
 
-                index = -2
+                index = -5
                 
                 frame, _ = iterate(aeronsub)
                 header = VenomsImageMessage(frame.buffer)
@@ -67,6 +67,14 @@ function run(portname, baudrate)
                 prev_opd_angstrom = 0
                 opd_vel = 0
                 prev_opd_vel = 0
+                
+                # We watch the streams of sequence numbers coming from the camera
+                # and from the IFTS controller.
+                # They should always increase by 1 (modulo the maximum of UInt16)
+                prev_seqno_ifts = 0
+                prev_seqno_camera = 0
+
+                started = false
                 # When scan changes direction, exit (for now; TODO: continuous operation)
                 while true
 
@@ -77,7 +85,7 @@ function run(portname, baudrate)
                         newstr = newstr * read(sp,String)
                     end
                     while length(newstr) >= 18
-                        seqno = tryparse(Int64, view(newstr, 1:5))
+                        seqno_ifts = tryparse(UInt16, view(newstr, 1:5))
                         colon = newstr[6]
                         if colon != ';'
                             @warn "colon missing. Desync?" newstr
@@ -90,13 +98,9 @@ function run(portname, baudrate)
                         newstr = newstr[18:end]
 
                         opd_vel = opd_angstrom - prev_opd_angstrom
-                        if index < 0
-                            prev_opd_angstrom = opd_angstrom
-                            prev_opd_vel = opd_vel
-                            index += 1
-                            continue
-                        end
-                        index += 1
+
+
+                            
 
                         #  Now grab image
                         header, _ = iterate(aeronsub)
@@ -104,17 +108,76 @@ function run(portname, baudrate)
                         header = VenomsImageMessage(frame.buffer)
                         img = Image(header)
 
-                        @info "" seqno opd_angstrom opd_vel prev_opd_vel img[1:4,1:4] 
+                        seqno_camera = reinterpret(UInt16, Int16(img[1,1]))
 
-                        if sign(prev_opd_vel) != sign(opd_vel)
+                        # We start with our index below zero so that we can
+                        # run for a couple of iterations.
+                        # We need to measure position at least twice so 
+                        # that we can calculate velocity.
+                        # Changes in velocity are used to detect the ends of the scans.
+                        if index < 0
+                            prev_opd_angstrom = opd_angstrom
+                            prev_opd_vel = opd_vel
+                            prev_seqno_ifts = seqno_ifts
+                            prev_seqno_camera = seqno_camera     
+                            index += 1
+                            continue
+                        end
+                    
+                        seqno_diff = (seqno_camera -  prev_seqno_camera) - 
+                                     (seqno_ifts - prev_seqno_ifts)
+
+                        if started && index> 100 && seqno_diff != 0
+                            @error(
+                                "Sequence numbers drifted during capture",
+                                # seqno_camera,
+                                # prev_seqno_camera,
+                                # seqno_ifts,
+                                # prev_seqno_ifts
+                                camdiff=seqno_camera-prev_seqno_camera,
+                                ftsdiff=seqno_ifts-prev_seqno_ifts
+                            )
                             return
                         end
 
-                        A_img[:,:,index] .= img
-                        A_opd[index] = opd_angstrom
+                        if started
+                            # @info "" index seqno seqno_camera seqno_diff opd_angstrom opd_vel started img[1:4,1:4] 
+                            # @info "position" opd_angstrom
+                            @info(
+                                "Sequence numbers",
+                                # seqno_camera,
+                                # prev_seqno_camera,
+                                # seqno_ifts,
+                                # prev_seqno_ifts
+                                camdiff=seqno_camera-prev_seqno_camera,
+                                ftsdiff=seqno_ifts-prev_seqno_ifts
+                            )
+                        end
+
+                        # Stop once it turns around
+                        if started && sign(prev_opd_vel) != sign(opd_vel)
+                            @info "Turned around. Stopped."
+                            return
+                        end
+
+
+                        if started
+                            A_img[:,:,index] .= img
+                            A_opd[index] = opd_angstrom
+                            index += 1
+                        end
+
+                        # Record after it has turned around once it turns around
+                        if !started && sign(prev_opd_vel) != sign(opd_vel)
+                            @info "Turned around. Starting."
+                            started = true
+                            index += 1
+                        end
 
                         prev_opd_angstrom = opd_angstrom
                         prev_opd_vel = opd_vel
+                        prev_seqno_ifts = seqno_ifts
+                        prev_seqno_camera = seqno_camera  
                     end
                     
 

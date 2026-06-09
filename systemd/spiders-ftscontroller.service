@@ -1,0 +1,28 @@
+[Unit]
+Description=SPIDERS IFTS Controller Service
+Requires=spiders-aeronmd.service
+
+[Service]
+Type=notify
+User=rtc
+Slice=rtc.slice
+WorkingDirectory=/opt/spiders/bin
+NotifyAccess=all
+Environment=SUB_CONTROL_URI='aeron:ipc'
+Environment=SUB_CONTROL_STREAM=903
+Environment=PUB_STATUS_URI='aeron:ipc'
+Environment=PUB_STATUS_STREAM=904
+Environment=PUB_DATA_URI='aeron:ipc'
+Environment=PUB_DATA_STREAM=905
+Environment=JULIA_PROJECT=/opt/spiders/iftsservice/
+Environment=JULIA_NUM_THREADS=2
+Environment=OPENBLAS_NUM_THREADS=1
+AllowedCPUs=26
+CPUAffinity=26
+ExecStart='/opt/julia/bin/julia' -e "using FTSControllerService; FTSControllerService.main(ARGS)" 
+NotifyAccess=all
+
+
+[Install]
+WantedBy=multi-user.target
+
